@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ProductAttributeController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\AdminDashboardReportController;
 use App\Http\Controllers\OnlinePaymentController;
 use App\Http\Controllers\ProductDiscountController;
 use App\Http\Middleware\ApiTokenAuth;
@@ -431,6 +432,12 @@ Route::prefix('product-attributes')->group(function () {
 Route::prefix('reports')->group(function () {
     Route::get('/chat', [ChatController::class, 'chatReport']);
     Route::get('/dashboard', [ReportController::class, 'dashboard']);
+    // Section-wise admin dashboard reports (admin only)
+    Route::get('/admin/orders', [AdminDashboardReportController::class, 'orders']);
+    Route::get('/admin/shops', [AdminDashboardReportController::class, 'shops']);
+    Route::get('/admin/customers', [AdminDashboardReportController::class, 'customers']);
+    Route::get('/admin/subscriptions', [AdminDashboardReportController::class, 'subscriptions']);
+    Route::get('/admin/top-shops', [AdminDashboardReportController::class, 'topShops']);
     Route::get('/subscriptions', [ReportController::class, 'subscriptionReport']);
     Route::post('/subscriptions/{paymentId}/verify-payment', [ReportController::class, 'verifySubscriptionPayment']);
     Route::get('/shop/{userId}', [ReportController::class, 'shopReportByUser']);
