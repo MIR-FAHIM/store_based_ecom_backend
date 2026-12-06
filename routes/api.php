@@ -248,6 +248,7 @@ Route::prefix('seller/stores/{storeId}')->group(function () {
     Route::post('/baki/quick-add', [CustomerBakiController::class, 'quickAddBaki']);
     Route::get('/baki/customer/{customerId}', [CustomerBakiController::class, 'getCustomerLedger']);
     Route::get('/baki/summary', [CustomerBakiController::class, 'getStoreBakiSummary']);
+    Route::post('/baki/orders/{orderId}/mark', [CustomerBakiController::class, 'markOrderAsBaki']);
 
     // Cash Logs & Drawer Adjustments
     Route::post('/cash-logs/opening', [StoreCashLogController::class, 'setOpeningCash']);

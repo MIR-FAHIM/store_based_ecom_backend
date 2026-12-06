@@ -4,10 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\CustomerLedger;
 use App\Models\CustomerPreferenceStore;
+use App\Models\Order;
+use App\Models\OrderItem;
 use App\Models\Shops;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class CustomerBakiController extends Controller
 {
@@ -195,6 +198,136 @@ class CustomerBakiController extends Controller
     }
 
     /**
+     * POST /api/seller/stores/{storeId}/baki/orders/{orderId}/mark
+     * Record an existing (e.g. online) order's unpaid amount as Baki for its customer.
+     * Posts a DUE ledger entry linked to the order and updates the order's payment fields,
+     * so the order shows as Baki everywhere and is not auto-settled as cash on completion.
+     */
+    public function markOrderAsBaki(Request $request, $storeId, $orderId)
+    {
+        try {
+            $validated = $request->validate([
+                'amount' => ['nullable', 'numeric', 'min:0.01'],
+                'due_date' => ['nullable', 'date'],
+                'note' => ['nullable', 'string'],
+            ]);
+
+            $store = Shops::find($storeId);
+            if (!$store) {
+                return $this->failed('Store not found', null, 404);
+            }
+
+            $order = Order::find($orderId);
+            if (!$order) {
+                return $this->failed('Order not found', null, 404);
+            }
+
+            $belongsToStore = OrderItem::where('order_id', $order->id)
+                ->where('shop_id', $store->id)
+                ->exists();
+            if (!$belongsToStore) {
+                return $this->failed('This order does not belong to this store', null, 403);
+            }
+
+            if (!$order->user_id) {
+                return $this->failed('This order has no registered customer, so it cannot be added to Baki Khata', [
+                    'customer_id' => ['A registered customer is required for Baki.'],
+                ], 422);
+            }
+
+            if (in_array($order->status, ['cancelled', 'canceled', 'rejected', 'failed'], true)) {
+                return $this->failed('Cancelled orders cannot be added to Baki Khata', null, 422);
+            }
+
+            DB::beginTransaction();
+
+            $lockedOrder = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+
+            $alreadyRecorded = CustomerLedger::where('order_id', $lockedOrder->id)
+                ->where('type', 'DUE')
+                ->exists();
+            if ($alreadyRecorded || $lockedOrder->payment_method === 'baki' || (float) $lockedOrder->due_amount > 0) {
+                DB::rollBack();
+                return $this->failed('This order is already recorded in Baki Khata', null, 409);
+            }
+
+            $total = (float) $lockedOrder->total;
+            $alreadyPaid = (float) ($lockedOrder->paid_amount ?? 0);
+            if ($lockedOrder->payment_status === 'paid' || $alreadyPaid >= $total) {
+                DB::rollBack();
+                return $this->failed('This order is already fully paid', null, 422);
+            }
+
+            $outstanding = round($total - $alreadyPaid, 2);
+            $amount = round((float) ($validated['amount'] ?? $outstanding), 2);
+            if ($amount > $outstanding) {
+                DB::rollBack();
+                return $this->failed('Baki amount cannot exceed the unpaid amount of ৳' . $outstanding, [
+                    'amount' => ['Maximum allowed is ' . $outstanding],
+                ], 422);
+            }
+
+            $paidAmount = round($total - $amount, 2);
+
+            $preference = $this->resolveOrCreateCustomerPreference((int) $lockedOrder->user_id, $store);
+            $currentBaki = (float) ($preference->total_baki ?? 0.0);
+            $newBaki = round($currentBaki + $amount, 2);
+
+            $staffId = $request->attributes->get('api_user')?->id;
+
+            $ledgerEntry = CustomerLedger::create([
+                'shop_id' => $store->id,
+                'seller_id' => $store->user_id,
+                'customer_id' => $lockedOrder->user_id,
+                'order_id' => $lockedOrder->id,
+                'type' => 'DUE',
+                'amount' => $amount,
+                'paid_amount' => $paidAmount,
+                'due_amount' => $amount,
+                'running_balance' => $newBaki,
+                'payment_method' => 'baki',
+                'due_date' => $validated['due_date'] ?? null,
+                'note' => $validated['note'] ?? "Order #{$lockedOrder->order_number} marked as Baki",
+                'created_by' => $staffId,
+            ]);
+
+            $preference->update([
+                'total_baki' => $newBaki,
+            ]);
+
+            $lockedOrder->update([
+                'payment_method' => 'baki',
+                'payment_status' => $paidAmount > 0 ? 'partial' : 'unpaid',
+                'paid_amount' => $paidAmount,
+                'due_amount' => $amount,
+                'due_date' => $validated['due_date'] ?? $lockedOrder->due_date,
+            ]);
+
+            DB::commit();
+
+            $customer = User::find($lockedOrder->user_id);
+
+            return $this->success('Order added to Baki Khata', [
+                'order' => $lockedOrder->fresh(),
+                'ledger_entry' => $ledgerEntry,
+                'customer' => [
+                    'id' => $customer?->id,
+                    'name' => $customer?->name,
+                    'phone' => $customer?->phone,
+                ],
+                'previous_baki' => $currentBaki,
+                'added_baki' => $amount,
+                'current_total_baki' => $newBaki,
+            ]);
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return $this->failed('Could not add order to Baki Khata', ['error' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
      * GET /api/seller/stores/{storeId}/baki/customer/{customerId}
      * Get Baki timeline history and summary for a customer
      */
@@ -258,9 +391,17 @@ class CustomerBakiController extends Controller
                 ->where('total_baki', '>', 0)
                 ->count();
 
+            $search = trim((string) $request->query('search', ''));
+
             $customersWithBaki = CustomerPreferenceStore::with('customer')
                 ->where('seller_id', $store->user_id)
                 ->where('total_baki', '>', 0)
+                ->when($search !== '', function ($query) use ($search) {
+                    $query->whereHas('customer', function ($q) use ($search) {
+                        $q->where('name', 'like', "%{$search}%")
+                            ->orWhere('phone', 'like', "%{$search}%");
+                    });
+                })
                 ->orderByDesc('total_baki')
                 ->get()
                 ->map(function ($pref) {
