@@ -42,6 +42,11 @@ return [
 
     'payment_gateway' => env('PAYMENT_GATEWAY', 'aamarpay'),
 
+    // One-time printed store QR + hanger kit for merchants.
+    'qr_kit' => [
+        'price' => env('QR_KIT_PRICE', 500),
+    ],
+
     'sslcommerz' => [
         'sandbox' => env('SSLCOMMERZ_SANDBOX', true),
         'store_id' => env('SSLCOMMERZ_STORE_ID'),

@@ -84,8 +84,10 @@ class OnlinePaymentController extends Controller
             ? OnlinePayment::where('gateway', 'sslcommerz')->where('merchant_transaction_id', $transactionId)->first()
             : null;
 
-        $merchantAppReturn = $payment?->payment_type === 'store_subscription'
-            && data_get($payment->gateway_response, 'subscription_data.return_to') === 'merchant_app';
+        $merchantAppReturn = ($payment?->payment_type === 'store_subscription'
+                && data_get($payment->gateway_response, 'subscription_data.return_to') === 'merchant_app')
+            || ($payment?->payment_type === 'store_qr_kit'
+                && data_get($payment->gateway_response, 'qr_kit_data.return_to') === 'merchant_app');
 
         if ($merchantTransactionId !== null && !$merchantAppReturn) {
             abort(404);
