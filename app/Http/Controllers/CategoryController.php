@@ -93,10 +93,11 @@ class CategoryController extends Controller
     public function createCategory(Request $request)
     {
         try {
+            // Fall back to the column defaults instead of NULL when a field is not sent.
             $request->merge([
                 'parent_id' => $request->get('parent_id', 0),
-                'order_level' => $request->get('order_level', $request->get('sort_order')),
-                'is_active' => $request->get('is_active', $request->get('status')),
+                'order_level' => $request->get('order_level', $request->get('sort_order', 0)),
+                'is_active' => $request->get('is_active', $request->get('status', 1)),
                 'cover_image' => $request->get('cover_image', $request->get('image')),
             ]);
 
@@ -134,7 +135,10 @@ class CategoryController extends Controller
             $validated['level'] = $parentCategory ? ((int) $parentCategory->level + 1) : 0;
             $validated['slug'] = $this->makeUniqueCategorySlug($validated['slug'] ?? $validated['name']);
 
-            $category = Category::create($validated);
+            // refresh() loads every column (banner, icon, defaults) from the database.
+            // Without it a category created with no banner has no `banner` attribute, and the
+            // `banner` relation, which shares that name, fails with "Undefined property".
+            $category = Category::create($validated)->refresh();
 
             return $this->success('Category created successfully', $category->load(['parent', 'banner', 'iconImage', 'coverImage']), 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
