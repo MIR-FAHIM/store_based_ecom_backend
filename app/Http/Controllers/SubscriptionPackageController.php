@@ -6,6 +6,7 @@ use App\Models\Shops;
 use App\Models\StoreSubscription;
 use App\Models\SubscriptionPackage;
 use App\Models\User;
+use App\Models\StoreQrKitOrder;
 use App\Service\AmarPayService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -303,6 +304,12 @@ class SubscriptionPackageController extends Controller
                 'subscription_package_id' => ['required', 'integer', 'exists:subscription_packages,id'],
                 'billing_cycle' => ['nullable', Rule::in(['monthly', 'yearly', 'lifetime'])],
                 'return_to' => ['nullable', Rule::in(['merchant_app'])],
+                // Optional one-time QR & hanger kit bought with the package.
+                'include_qr_kit' => ['nullable', 'boolean'],
+                'qr_kit_contact_name' => ['nullable', 'string', 'max:120'],
+                'qr_kit_contact_phone' => ['required_if:include_qr_kit,true,1', 'nullable', 'string', 'max:30'],
+                'qr_kit_delivery_address' => ['required_if:include_qr_kit,true,1', 'nullable', 'string', 'max:500'],
+                'qr_kit_note' => ['nullable', 'string', 'max:500'],
             ]);
 
             $package = SubscriptionPackage::where('status', 'active')->find($validated['subscription_package_id']);
@@ -313,14 +320,37 @@ class SubscriptionPackageController extends Controller
 
             $billingCycle = $validated['billing_cycle'] ?? $package->billing_cycle;
             $paymentRequired = (float) $package->price > 0;
+            $user = $request->attributes->get('api_user');
+            $merchantAppReturn = ($validated['return_to'] ?? null) === 'merchant_app';
+
+            $qrKitOrder = null;
+            if (!empty($validated['include_qr_kit'])) {
+                $qrKitOrder = StoreQrKitOrder::create([
+                    'order_number' => StoreQrKitOrder::makeOrderNumber((int) $store->id),
+                    'store_id' => $store->id,
+                    'user_id' => $user?->id,
+                    'quantity' => 1,
+                    'amount' => StoreQrKitOrder::unitPrice(),
+                    'currency' => 'BDT',
+                    'status' => 'pending_payment',
+                    'payment_status' => 'unpaid',
+                    'source' => 'package',
+                    'contact_name' => $validated['qr_kit_contact_name'] ?? ($store->shop_name ?: $store->name),
+                    'contact_phone' => $validated['qr_kit_contact_phone'] ?? null,
+                    'delivery_address' => $validated['qr_kit_delivery_address'] ?? null,
+                    'note' => $validated['qr_kit_note'] ?? null,
+                ]);
+            }
 
             if ($paymentRequired) {
+                // Package and kit are paid together in one checkout.
                 return AmarPayService::forCheckout()->initiateSubscriptionPackagePayment(
                     $store,
                     $package,
                     $billingCycle,
-                    $request->attributes->get('api_user'),
-                    ($validated['return_to'] ?? null) === 'merchant_app'
+                    $user,
+                    $merchantAppReturn,
+                    $qrKitOrder
                 );
             }
 
@@ -351,6 +381,11 @@ class SubscriptionPackageController extends Controller
 
             if ($store->user_id) {
                 User::whereKey($store->user_id)->update(['must_buy_package' => 0]);
+            }
+
+            if ($qrKitOrder) {
+                // Free package is active; the kit still needs its own payment.
+                return AmarPayService::forCheckout()->initiateQrKitPayment($qrKitOrder, $user, $merchantAppReturn);
             }
 
             return $this->success('Subscription initiated successfully', [

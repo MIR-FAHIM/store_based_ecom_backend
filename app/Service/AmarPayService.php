@@ -6,6 +6,7 @@ use App\Models\OnlinePayment;
 use App\Models\MediaResourceOrder;
 use App\Models\Order;
 use App\Models\Shops;
+use App\Models\StoreQrKitOrder;
 use App\Models\StoreSubscription;
 use App\Models\Transaction;
 use App\Models\User;
@@ -54,6 +55,7 @@ class AmarPayService
     private const PAYMENT_TYPE_ORDER = 'order';
     private const PAYMENT_TYPE_STORE_SUBSCRIPTION = 'store_subscription';
     private const PAYMENT_TYPE_MEDIA_RESOURCE_ORDER = 'media_resource_order';
+    private const PAYMENT_TYPE_QR_KIT = 'store_qr_kit';
 
     public function initiatePayment(?int $orderId, ?User $authenticatedUser = null, ?string $paymentGroupId = null, ?string $storeSlug = null): JsonResponse
     {
@@ -211,7 +213,8 @@ class AmarPayService
         \App\Models\SubscriptionPackage $package,
         string $billingCycle,
         ?User $authenticatedUser = null,
-        bool $merchantAppReturn = false
+        bool $merchantAppReturn = false,
+        ?StoreQrKitOrder $qrKitOrder = null
     ): JsonResponse {
         $configError = $this->validateConfig();
         if ($configError) {
@@ -229,10 +232,12 @@ class AmarPayService
             ], 403);
         }
 
-        $amount = round((float) $package->price, 2);
-        if ($amount <= 0) {
+        $packageAmount = round((float) $package->price, 2);
+        if ($packageAmount <= 0) {
             return $this->jsonFailed('Payment total must be greater than zero for paid packages', null, 422);
         }
+        $qrKitAmount = $qrKitOrder ? round((float) $qrKitOrder->amount, 2) : 0.0;
+        $amount = round($packageAmount + $qrKitAmount, 2);
 
         $merchantTransactionId = $this->transactionId('SUB-' . $store->id . '-' . now()->format('ymdHis') . '-' . random_int(1000, 9999));
         $merchantAppReturn = $merchantAppReturn && static::GATEWAY === 'sslcommerz';
@@ -241,6 +246,10 @@ class AmarPayService
             'billing_cycle' => $billingCycle,
             'price' => (float) $package->price,
         ];
+        if ($qrKitOrder) {
+            $subscriptionData['qr_kit_order_id'] = (int) $qrKitOrder->id;
+            $subscriptionData['qr_kit_amount'] = $qrKitAmount;
+        }
         if ($merchantAppReturn) {
             $subscriptionData['return_to'] = 'merchant_app';
         }
@@ -264,6 +273,8 @@ class AmarPayService
             ],
         ]);
 
+        $qrKitOrder?->update(['online_payment_id' => $payment->id]);
+
         $customerName = $store->shop_name ?: $store->name ?: $authenticatedUser->name ?: 'Store Owner';
         $customerEmail = $store->email ?: $authenticatedUser->email ?: 'merchant@example.com';
         $customerPhone = $store->phone ?: $authenticatedUser->phone ?: '01000000000';
@@ -280,7 +291,8 @@ class AmarPayService
             'amount' => number_format($amount, 2, '.', ''),
             'currency' => 'BDT',
             'signature_key' => config('services.aamarpay.signature_key'),
-            'desc' => 'Store subscription package #' . $package->id . ' - ' . $package->name,
+            'desc' => 'Store subscription package #' . $package->id . ' - ' . $package->name
+                . ($qrKitOrder ? ' + QR & hanger kit' : ''),
             'cus_name' => $customerName,
             'cus_email' => $customerEmail,
             'cus_phone' => $customerPhone,
@@ -333,6 +345,138 @@ class AmarPayService
 
         return $this->jsonSuccess('Subscription payment initiated successfully', [
             'package' => $package,
+            'store_id' => $store->id,
+            'qr_kit_order' => $qrKitOrder?->fresh(),
+            'payment_required' => true,
+            'payment_id' => $payment->id,
+            'merchant_app_return' => $merchantAppReturn,
+            'merchant_transaction_id' => $payment->merchant_transaction_id,
+            'amount' => $payment->amount,
+            'payment_url' => $result['payment_url'],
+        ], 201);
+    }
+
+    /**
+     * Pays for a QR & hanger kit on its own (not bundled with a package).
+     */
+    public function initiateQrKitPayment(
+        StoreQrKitOrder $kitOrder,
+        ?User $authenticatedUser = null,
+        bool $merchantAppReturn = false
+    ): JsonResponse {
+        $configError = $this->validateConfig();
+        if ($configError) {
+            return $this->jsonFailed($configError, null, 500);
+        }
+
+        if (!$authenticatedUser) {
+            return $this->jsonFailed('Authentication required', null, 401);
+        }
+
+        $store = Shops::find($kitOrder->store_id);
+        if (!$store || !$this->canInitiatePaymentForStore($store, $authenticatedUser)) {
+            return $this->jsonFailed('You cannot pay for this store', null, 403);
+        }
+
+        if ($kitOrder->payment_status === 'paid') {
+            return $this->jsonFailed('This QR & hanger order is already paid', null, 409);
+        }
+
+        $amount = round((float) $kitOrder->amount, 2);
+        if ($amount <= 0) {
+            return $this->jsonFailed('Payment total must be greater than zero', null, 422);
+        }
+
+        $merchantTransactionId = $this->transactionId('QRK-' . $store->id . '-' . now()->format('ymdHis') . '-' . random_int(1000, 9999));
+        $merchantAppReturn = $merchantAppReturn && static::GATEWAY === 'sslcommerz';
+        $kitData = ['qr_kit_order_id' => (int) $kitOrder->id];
+        if ($merchantAppReturn) {
+            $kitData['return_to'] = 'merchant_app';
+        }
+
+        $payment = OnlinePayment::create([
+            'payment_type' => self::PAYMENT_TYPE_QR_KIT,
+            'order_id' => null,
+            'payment_group_id' => null,
+            'order_ids' => null,
+            'store_subscription_id' => null,
+            'store_id' => $store->id,
+            'user_id' => $authenticatedUser->id,
+            'gateway' => static::GATEWAY,
+            'merchant_transaction_id' => $merchantTransactionId,
+            'amount' => $amount,
+            'currency' => 'BDT',
+            'status' => 'initiated',
+            'initiated_at' => now(),
+            'gateway_response' => [
+                'qr_kit_data' => $kitData,
+            ],
+        ]);
+
+        $kitOrder->update(['online_payment_id' => $payment->id]);
+
+        $payload = [
+            'store_id' => config('services.aamarpay.store_id'),
+            'tran_id' => $merchantTransactionId,
+            'success_url' => $this->callbackUrl('success'),
+            'fail_url' => $this->callbackUrl('fail'),
+            'cancel_url' => $this->callbackUrl('cancel'),
+            'amount' => number_format($amount, 2, '.', ''),
+            'currency' => 'BDT',
+            'signature_key' => config('services.aamarpay.signature_key'),
+            'desc' => 'Store QR & hanger kit #' . $kitOrder->order_number,
+            'cus_name' => $kitOrder->contact_name ?: $store->shop_name ?: $store->name ?: $authenticatedUser->name ?: 'Store Owner',
+            'cus_email' => $store->email ?: $authenticatedUser->email ?: 'merchant@example.com',
+            'cus_phone' => $kitOrder->contact_phone ?: $store->phone ?: $authenticatedUser->phone ?: '01000000000',
+            'cus_add1' => $kitOrder->delivery_address ?: $store->address ?: 'Not provided',
+            'cus_city' => $store->district ?: $store->area ?: 'Dhaka',
+            'cus_state' => $store->zone ?: $store->district ?: 'Dhaka',
+            'cus_country' => 'Bangladesh',
+            'opt_a' => self::PAYMENT_TYPE_QR_KIT,
+            'opt_b' => (string) $kitOrder->id,
+            'opt_c' => (string) $store->id,
+            'type' => 'json',
+            'return_to' => $merchantAppReturn ? 'merchant_app' : null,
+        ];
+        $payload = array_filter($payload, fn ($value) => $value !== null && $value !== '');
+
+        try {
+            $response = $this->createGatewaySession($payload);
+        } catch (ConnectionException $e) {
+            $payment->update([
+                'status' => 'failed',
+                'gateway_response' => [
+                    'qr_kit_data' => $kitData,
+                    'error' => $e->getMessage(),
+                ],
+            ]);
+
+            return $this->checkoutFailure($payment, 'Could not connect to AamarPay');
+        }
+
+        $result = $this->sessionResult($response);
+        if (!is_array($result)) {
+            $result = ['raw_response' => $response->body()];
+        }
+
+        $payment->update([
+            'gateway_response' => [
+                'qr_kit_data' => $kitData,
+                'request' => $this->safePayloadForLogs($payload),
+                'response' => $result,
+            ],
+        ]);
+
+        if (!$response->successful() || !$this->gatewayAccepted($result) || empty($result['payment_url'])) {
+            $payment->update(['status' => 'failed']);
+
+            return $this->checkoutFailure($payment, 'AamarPay rejected the QR & hanger payment request', $result);
+        }
+
+        $payment->update(['status' => 'pending']);
+
+        return $this->jsonSuccess('QR & hanger payment initiated successfully', [
+            'qr_kit_order' => $kitOrder->fresh(),
             'store_id' => $store->id,
             'payment_required' => true,
             'payment_id' => $payment->id,
@@ -773,6 +917,30 @@ class AmarPayService
                 if ($subscription) {
                     $this->syncStoreProductLimit($subscription);
                 }
+
+                $bundledKitId = data_get($lockedPayment->gateway_response, 'subscription_data.qr_kit_order_id');
+                if ($bundledKitId) {
+                    StoreQrKitOrder::whereKey($bundledKitId)->lockForUpdate()->first()
+                        ?->markPaid($lockedPayment->id);
+                }
+            } elseif ($lockedPayment->status !== 'success' && $lockedPayment->payment_type === self::PAYMENT_TYPE_QR_KIT) {
+                $kitOrder = StoreQrKitOrder::whereKey(data_get($lockedPayment->gateway_response, 'qr_kit_data.qr_kit_order_id'))
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$kitOrder || $kitOrder->payment_status === 'paid') {
+                    return $this->holdPayment($lockedPayment, $data, $validation, 'qr_kit_already_paid_or_missing');
+                }
+
+                $lockedPayment->update([
+                    'status' => 'success',
+                    'gateway_transaction_id' => $data['pg_txnid'] ?? $lockedPayment->gateway_transaction_id,
+                    'gateway_fee' => $data['gateway_fee'] ?? $lockedPayment->gateway_fee ?? 0,
+                    'gateway_response' => $this->appendCallbackData($lockedPayment, $data, $validation),
+                    'paid_at' => $lockedPayment->paid_at ?: now(),
+                ]);
+
+                $kitOrder->markPaid($lockedPayment->id);
             } elseif ($lockedPayment->status !== 'success' && $lockedPayment->payment_type === self::PAYMENT_TYPE_MEDIA_RESOURCE_ORDER) {
                 $gatewayTransactionId = $data['pg_txnid'] ?? $lockedPayment->gateway_transaction_id;
 

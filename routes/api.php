@@ -37,6 +37,7 @@ use App\Http\Controllers\SubscriptionPackageController;
 use App\Http\Controllers\SellerStoreCategoryController;
 use App\Http\Controllers\SellerStoreProductController;
 use App\Http\Controllers\SellerMediaMarketplaceController;
+use App\Http\Controllers\StoreQrKitController;
 use App\Http\Controllers\AdminMediaMarketplaceController;
 use App\Http\Controllers\CustomerPreferenceStoreController;
 use App\Http\Controllers\ChatController;
@@ -277,6 +278,16 @@ Route::prefix('seller/media-marketplace')->group(function () {
     Route::get('/categories', [SellerMediaMarketplaceController::class, 'categories']);
     Route::get('/resources', [SellerMediaMarketplaceController::class, 'resources']);
     Route::get('/resources/{id}', [SellerMediaMarketplaceController::class, 'resourceDetails']);
+});
+
+Route::prefix('seller/stores/{storeId}/qr-kit')->group(function () {
+    Route::get('/', [StoreQrKitController::class, 'info']);
+    Route::post('/orders', [StoreQrKitController::class, 'order']);
+});
+
+Route::prefix('admin/qr-kit-orders')->group(function () {
+    Route::get('/', [StoreQrKitController::class, 'adminIndex']);
+    Route::put('/{id}/status', [StoreQrKitController::class, 'adminUpdateStatus']);
 });
 
 Route::prefix('seller/stores/{storeId}/media-orders')->group(function () {
