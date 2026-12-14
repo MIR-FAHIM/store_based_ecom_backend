@@ -511,6 +511,66 @@ class ShopController extends Controller
     }
 
     /**
+     * POST /seller/stores/{storeId}/branding
+     * The shop owner (or an admin) changes the shop's profile picture (logo)
+     * and/or cover photo (banner). Send `logo` and/or `banner` as image files,
+     * or `remove_logo=1` / `remove_banner=1` to clear one.
+     */
+    public function updateBranding(Request $request, $storeId)
+    {
+        try {
+            $user = $request->attributes->get('api_user');
+            $shop = Shops::find($storeId);
+
+            $isAdmin = $user && in_array('admin', [
+                strtolower((string) ($user->role ?? '')),
+                strtolower((string) ($user->user_type ?? '')),
+            ], true);
+
+            if (!$shop || !$user || (!$isAdmin && (int) $shop->user_id !== (int) $user->id)) {
+                return $this->failed('Store not found or access denied', null, 404);
+            }
+
+            $request->validate([
+                'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+                'banner' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+                'remove_logo' => ['nullable', 'boolean'],
+                'remove_banner' => ['nullable', 'boolean'],
+            ], [
+                'logo.image' => 'Profile picture must be an image.',
+                'logo.max' => 'Profile picture must be smaller than 5 MB.',
+                'banner.image' => 'Cover photo must be an image.',
+                'banner.max' => 'Cover photo must be smaller than 5 MB.',
+            ]);
+
+            $changed = false;
+            foreach (['logo', 'banner'] as $field) {
+                if ($request->hasFile($field)) {
+                    $shop->{$field} = $this->saveShopImageUpload($request, $shop, $field);
+                    $changed = true;
+                } elseif ($request->boolean('remove_' . $field)) {
+                    $shop->{$field} = null;
+                    $changed = true;
+                }
+            }
+
+            if (!$changed) {
+                return $this->failed('Choose a profile picture or cover photo to upload', [
+                    'logo' => ['Send a logo or banner image.'],
+                ], 422);
+            }
+
+            $shop->save();
+
+            return $this->success('Shop photos updated successfully', $shop->fresh(['logo', 'banner']));
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->failed('Validation failed', $e->errors(), 422);
+        } catch (\Throwable $e) {
+            return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
      * PATCH /shops/status/{id}
      */
     public function updateShopStatus(Request $request, $id)
