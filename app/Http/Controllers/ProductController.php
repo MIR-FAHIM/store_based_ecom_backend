@@ -99,6 +99,89 @@ class ProductController extends Controller
         }
     }
 
+    /**
+     * Sellers type numbers the way they speak them: "10 Kg", "৪০০", "1,200 tk".
+     * Turn such text into a plain number so validation does not reject it.
+     * Text with no number in it is left alone, so validation still reports it.
+     */
+    private function normalizeNumericInputs(Request $request, array $fields): void
+    {
+        $bangla = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+        $latin = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+        $clean = [];
+
+        foreach ($fields as $field) {
+            if (!$request->has($field)) {
+                continue;
+            }
+
+            $value = $request->input($field);
+            if (!is_string($value)) {
+                continue;
+            }
+
+            $text = str_replace($bangla, $latin, trim($value));
+            $text = str_replace(',', '', $text);
+
+            if ($text === '') {
+                $clean[$field] = null;
+                continue;
+            }
+
+            if (preg_match('/-?\d+(?:\.\d+)?/', $text, $match)) {
+                $clean[$field] = $match[0];
+            }
+        }
+
+        if ($clean) {
+            $request->merge($clean);
+        }
+    }
+
+    /**
+     * Old tables may still use 3-byte utf8, which cannot store emoji. Strip
+     * 4-byte characters only when the products table cannot hold them.
+     */
+    private function productsTableSupportsEmoji(): bool
+    {
+        static $supports = null;
+
+        if ($supports !== null) {
+            return $supports;
+        }
+
+        try {
+            if (DB::getDriverName() !== 'mysql') {
+                return $supports = true;
+            }
+
+            $collation = DB::table('information_schema.COLUMNS')
+                ->where('TABLE_SCHEMA', DB::getDatabaseName())
+                ->where('TABLE_NAME', 'products')
+                ->where('COLUMN_NAME', 'name')
+                ->value('COLLATION_NAME');
+
+            $supports = $collation === null || str_starts_with((string) $collation, 'utf8mb4');
+        } catch (\Throwable $e) {
+            $supports = true;
+        }
+
+        return $supports;
+    }
+
+    private function fitProductText(?string $value, int $maxLength): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        if (!$this->productsTableSupportsEmoji()) {
+            $value = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '', $value) ?? $value;
+        }
+
+        return mb_substr($value, 0, $maxLength);
+    }
+
     private function makeUniqueProductSlug(string $name): string
     {
         $baseSlug = Str::slug($name) ?: 'product';
@@ -443,9 +526,56 @@ class ProductController extends Controller
             ];
         }
 
+        if (preg_match("/Data too long for column '([^']+)'/", $message, $matches)) {
+            $field = $matches[1];
+            $label = str_replace('_', ' ', $field);
+
+            return [
+                'message' => ucfirst($label) . ' is too long',
+                'errors' => [$field => ['The ' . $label . ' is too long. Please shorten it.']],
+                'code' => 422,
+            ];
+        }
+
+        if (str_contains($message, 'Incorrect string value')) {
+            $field = 'description';
+            if (preg_match('/for column (\S+) at row/', $message, $matches)) {
+                $parts = explode('.', str_replace(['`', "'"], '', $matches[1]));
+                $field = end($parts) ?: $field;
+            }
+
+            return [
+                'message' => 'Unsupported characters',
+                'errors' => [$field => ['Some symbols or emoji in the ' . str_replace('_', ' ', $field) . ' cannot be saved. Please remove them.']],
+                'code' => 422,
+            ];
+        }
+
+        if (preg_match("/Out of range value for column '([^']+)'/", $message, $matches)) {
+            $field = $matches[1];
+
+            return [
+                'message' => ucfirst(str_replace('_', ' ', $field)) . ' is too large',
+                'errors' => [$field => ['The ' . str_replace('_', ' ', $field) . ' value is too large.']],
+                'code' => 422,
+            ];
+        }
+
+        if (str_contains($message, 'foreign key constraint fails')) {
+            return [
+                'message' => 'Linked data not found',
+                'errors' => ['database' => ['The selected shop, category or brand is not available. Please reselect it.']],
+                'code' => 422,
+            ];
+        }
+
+        // Keep the database's own reason (without the SQL) so it can be fixed.
+        $reason = trim((string) preg_replace('/\s*\(Connection:.*$/s', '', $message));
+        $reason = trim((string) preg_replace('/^SQLSTATE\[[^\]]+\]:\s*/', '', $reason));
+
         return [
             'message' => 'Product could not be created',
-            'errors' => ['database' => ['A database constraint prevented product creation.']],
+            'errors' => ['database' => ['A database constraint prevented product creation. (' . Str::limit($reason, 160) . ')']],
             'code' => 500,
         ];
     }
@@ -457,6 +587,11 @@ class ProductController extends Controller
     public function createProduct(Request $request)
     {
         try {
+            $this->normalizeNumericInputs($request, [
+                'unit_price', 'purchase_price', 'current_stock', 'weight',
+                'discount', 'min_qty', 'low_stock_quantity', 'shipping_cost',
+            ]);
+
             $validated = $request->validate([
                 'name' => ['required', 'string', 'max:200'],
                 'added_by' => ['nullable', 'string', 'max:6'],
@@ -557,18 +692,20 @@ class ProductController extends Controller
             }
 
             $productData = [
-                'name' => $validated['name'],
-                'added_by' => $validated['added_by'] ?? 'admin',
+                'name' => $this->fitProductText($validated['name'], 200),
+                'added_by' => in_array($validated['added_by'] ?? null, ['admin', 'seller'], true)
+                    ? $validated['added_by']
+                    : (!empty($validated['shop_id']) ? 'seller' : 'admin'),
                 'user_id' => $validated['user_id'],
                 'shop_id' => $validated['shop_id'],
                 'category_id' => $validated['category_id'],
                 'brand_id' => $validated['brand_id'] ?? null,
                 'photos' => $photos,
                 'thumbnail_img' => $validated['thumbnail_img'] ?? null,
-                'video_provider' => $validated['video_provider'] ?? null,
-                'video_link' => $validated['video_link'] ?? null,
-                'tags' => $validated['tags'] ?? null,
-                'description' => $validated['description'] ?? null,
+                'video_provider' => $this->fitProductText($validated['video_provider'] ?? null, 20),
+                'video_link' => $this->fitProductText($validated['video_link'] ?? null, 100),
+                'tags' => $this->fitProductText($validated['tags'] ?? null, 500),
+                'description' => $this->fitProductText($validated['description'] ?? null, 60000),
                 'unit_price' => $validated['unit_price'],
                 'purchase_price' => $validated['purchase_price'] ?? null,
                 'variant_product' => array_key_exists('variant_product', $validated) ? (bool) $validated['variant_product'] : false,
@@ -579,27 +716,31 @@ class ProductController extends Controller
                 'todays_deal' => array_key_exists('todays_deal', $validated) ? (bool) $validated['todays_deal'] : false,
                 'published' => array_key_exists('published', $validated) ? (bool) $validated['published'] : true,
                 'approved' => array_key_exists('approved', $validated) ? (bool) $validated['approved'] : true,
-                'stock_visibility_state' => $validated['stock_visibility_state'] ?? 'quantity',
+                'stock_visibility_state' => match ((string) ($validated['stock_visibility_state'] ?? '')) {
+                    '', '1', 'true' => 'quantity',
+                    '0', 'false' => 'hide',
+                    default => $this->fitProductText($validated['stock_visibility_state'], 10),
+                },
                 'cash_on_delivery' => array_key_exists('cash_on_delivery', $validated) ? (bool) $validated['cash_on_delivery'] : false,
                 'featured' => array_key_exists('featured', $validated) ? (bool) $validated['featured'] : false,
                 'seller_featured' => array_key_exists('seller_featured', $validated) ? (bool) $validated['seller_featured'] : false,
                 'current_stock' => $validated['current_stock'] ?? 0,
-                'unit' => $validated['unit'] ?? null,
+                'unit' => $this->fitProductText($validated['unit'] ?? null, 20),
                 'weight' => $validated['weight'] ?? 0,
                 'min_qty' => $validated['min_qty'] ?? 1,
                 'low_stock_quantity' => $validated['low_stock_quantity'] ?? null,
                 'discount' => $validated['discount'] ?? null,
-                'discount_type' => $validated['discount_type'] ?? null,
+                'discount_type' => $this->fitProductText($validated['discount_type'] ?? null, 10),
                 'discount_start_date' => $validated['discount_start_date'] ?? null,
                 'discount_end_date' => $validated['discount_end_date'] ?? null,
                 'tax' => $validated['tax'] ?? null,
-                'tax_type' => $validated['tax_type'] ?? null,
-                'shipping_type' => $validated['shipping_type'] ?? 'flat_rate',
+                'tax_type' => $this->fitProductText($validated['tax_type'] ?? null, 10),
+                'shipping_type' => $this->fitProductText($validated['shipping_type'] ?? null, 20) ?: 'flat_rate',
                 'shipping_cost' => $validated['shipping_cost'] ?? 0,
                 'is_quantity_multiplied' => array_key_exists('is_quantity_multiplied', $validated) ? (bool) $validated['is_quantity_multiplied'] : false,
                 'est_shipping_days' => $validated['est_shipping_days'] ?? null,
                 'num_of_sale' => $validated['num_of_sale'] ?? 0,
-                'meta_title' => $validated['meta_title'] ?? null,
+                'meta_title' => $this->fitProductText($validated['meta_title'] ?? null, 255),
                 'meta_description' => $validated['meta_description'] ?? null,
                 'meta_img' => $validated['meta_img'] ?? null,
                 'pdf' => $validated['pdf'] ?? null,
@@ -615,10 +756,14 @@ class ProductController extends Controller
                 'external_link' => $validated['external_link'] ?? null,
                 'external_link_btn' => $validated['external_link_btn'] ?? 'Buy Now',
                 'wholesale_product' => array_key_exists('wholesale_product', $validated) ? (bool) $validated['wholesale_product'] : false,
-                'frequently_brought_selection_type' => $validated['frequently_brought_selection_type'] ?? 'product',
+                'frequently_brought_selection_type' => $this->fitProductText($validated['frequently_brought_selection_type'] ?? null, 19) ?: 'product',
             ];
 
             try {
+                // One transaction: a failure part-way must not leave a half-made product
+                // that blocks the seller's next try.
+                DB::beginTransaction();
+
                 $product = Product::create($productData);
 
                 // Auto-generate SKU: p{id}v{vendor_id}
@@ -653,13 +798,17 @@ class ProductController extends Controller
                         'todays_deal' => (bool) $product->todays_deal,
                     ]
                 );
+
+                DB::commit();
             } catch (QueryException $e) {
+                DB::rollBack();
                 $this->logProductCreateError($request, $e, 'error', $productData);
 
                 $databaseError = $this->productCreateDatabaseError($e);
 
                 return $this->failed($databaseError['message'], $databaseError['errors'], $databaseError['code']);
             } catch (\Throwable $e) {
+                DB::rollBack();
                 $this->logProductCreateError($request, $e, 'error', $productData);
 
                 return $this->failed('Product could not be created', ['error' => $e->getMessage()], 500);
@@ -1738,6 +1887,11 @@ class ProductController extends Controller
     public function updateProduct(Request $request, $id)
     {
         try {
+            $this->normalizeNumericInputs($request, [
+                'unit_price', 'purchase_price', 'current_stock', 'weight',
+                'discount', 'min_qty', 'low_stock_quantity', 'shipping_cost',
+            ]);
+
             $product = Product::find($id);
 
             if (!$product) {

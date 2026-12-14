@@ -280,6 +280,8 @@ Route::prefix('seller/media-marketplace')->group(function () {
     Route::get('/resources/{id}', [SellerMediaMarketplaceController::class, 'resourceDetails']);
 });
 
+Route::post('seller/stores/{storeId}/branding', [ShopController::class, 'updateBranding']);
+
 Route::prefix('seller/stores/{storeId}/qr-kit')->group(function () {
     Route::get('/', [StoreQrKitController::class, 'info']);
     Route::post('/orders', [StoreQrKitController::class, 'order']);
