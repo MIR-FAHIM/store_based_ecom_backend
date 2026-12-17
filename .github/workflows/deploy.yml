@@ -1,0 +1,87 @@
+name: Deploy to cPanel
+
+# Every push to main deploys (without migrations).
+# Run it by hand (Actions > Deploy to cPanel > Run workflow) to redeploy or to apply migrations.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      migrate:
+        description: "Run php artisan migrate --force on production"
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      REPO_URL: https://github.com/${{ github.repository }}.git
+      API_HEALTH_URL: https://myzooapi.myzoo.asia/public/up
+    steps:
+      - name: Check secrets are set
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          missing=""
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH DEPLOY_SSH_KEY; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing (see DEPLOY.md)"
+            exit 1
+          fi
+
+      - name: Set up SSH key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Pull code and run deploy script on server
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          PHP_BIN: ${{ vars.PHP_BIN || 'php' }}
+          RUN_MIGRATIONS: ${{ inputs.migrate == true && '1' || '0' }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" -o BatchMode=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "DEPLOY_PATH='$DEPLOY_PATH' REPO_URL='$REPO_URL' SHA='$GITHUB_SHA' PHP_BIN='$PHP_BIN' RUN_MIGRATIONS='$RUN_MIGRATIONS' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          echo "== Server was at: $(git log -1 --format='%h %s')"
+          # Pull from the public GitHub URL so the server's own remote config does not matter.
+          git fetch --quiet "$REPO_URL" main
+          git merge --ff-only FETCH_HEAD
+          git update-ref refs/remotes/origin/main FETCH_HEAD || true
+          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
+            echo "!! Server HEAD $(git rev-parse --short HEAD) is not the pushed commit ${SHA:0:7} (a newer push may be on its way)."
+          fi
+          bash deploy/server-deploy.sh
+          REMOTE
+
+      - name: Check the API responds
+        run: |
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$API_HEALTH_URL" || true)
+            echo "Attempt $i: $API_HEALTH_URL -> $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 5
+          done
+          echo "::error::API health check failed"
+          exit 1

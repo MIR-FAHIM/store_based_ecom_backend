@@ -21,3 +21,7 @@ DB_PASSWORD=mir0188_2024
 
 git remote set-url origin https://github.com/MIR-FAHIM/store_based_ecom_backend.git
 
+
+## Deploy
+
+Pushes to `main` deploy to cPanel through GitHub Actions. See [DEPLOY.md](DEPLOY.md).
