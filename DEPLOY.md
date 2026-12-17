@@ -20,6 +20,13 @@ gh workflow run deploy.yml -f migrate=true
 
 If the server copy has local edits, the fast-forward pull fails and nothing is deployed. Fix the server copy first, in cPanel Terminal with `git status`.
 
+## Who and what can reach it
+
+- **Only the repo owner deploys.** The job runs only when `MIR-FAHIM` both pushed and triggered it. Pushes or runs from bots (Dependabot, other apps) or other accounts are skipped. Pull requests from forks never run it and never see the secrets.
+- The job uses no third-party actions: only plain `ssh` and `curl` on GitHub's runner.
+- It runs in the GitHub environment `production`. In *Settings > Environments > production* you can limit it to the `main` branch, and keep the secrets there instead of as repository secrets.
+- The root `.htaccess` serves only `public/`; everything else in the project folder (`.env`, logs, keys, source) returns 403. A `robots.txt` and an `X-Robots-Tag: noindex` header tell search and AI crawlers to stay out. Crawlers that ignore those can still call the public API like any client, but they can't read server files.
+
 ## One-time setup (done by the repo owner, never by Claude)
 
 1. **SSH key for GitHub Actions.** In cPanel > *SSH Access* > *Manage SSH Keys*, generate a new key with no passphrase, then **Authorize** it. Open *View/Download* on the **private** key and copy it.
