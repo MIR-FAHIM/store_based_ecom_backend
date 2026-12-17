@@ -52,7 +52,10 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          if ! ssh-keyscan -T 15 -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null || [ ! -s ~/.ssh/known_hosts ]; then
+            echo "::error::No SSH answer from DEPLOY_HOST on port $DEPLOY_PORT. Check the host, set the DEPLOY_PORT variable, or ask the host to allow SSH from GitHub Actions."
+            exit 1
+          fi
 
       - name: Pull code and run deploy script on server
         env:
