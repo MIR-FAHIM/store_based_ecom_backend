@@ -26,7 +26,7 @@ if [ "$RUN_MIGRATIONS" = "1" ]; then
   echo "== php artisan migrate --force"
   "$PHP_BIN" artisan migrate --force
 else
-  echo "== Migrations skipped (run the workflow by hand with migrate=true to apply them)."
+  echo "== Migrations skipped. To apply: in cPanel Terminal, RUN_MIGRATIONS=1 bash deploy/server-deploy.sh"
   "$PHP_BIN" artisan migrate:status --pending 2>/dev/null | tail -n 20 || true
 fi
 

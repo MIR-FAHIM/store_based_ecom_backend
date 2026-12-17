@@ -1,0 +1,6 @@
+---
+# Run by cPanel Git Version Control on "Deploy HEAD Commit" (the GitHub workflow presses it via the API).
+# The repository is deployed in place, so this only runs the deploy script inside it.
+deployment:
+  tasks:
+    - cd "$HOME/public_html/backend/myzooapi.myzoo.asia" && /bin/bash deploy/server-deploy.sh
