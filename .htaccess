@@ -1,0 +1,20 @@
+# The site's document root is this project folder, so block everything here
+# except public/ (the Laravel front controller) and AutoSSL's .well-known.
+# Without this, .env, logs, keys and source files are downloadable.
+Options -Indexes
+
+# Keep search engines and AI crawlers out of the API.
+<IfModule mod_headers.c>
+    Header always set X-Robots-Tag "noindex, nofollow, noarchive"
+</IfModule>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^robots\.txt$ public/robots.txt [L]
+    RewriteRule ^public(/.*)?$ - [L]
+    RewriteRule ^\.well-known/ - [L]
+    RewriteRule ^ - [F]
+</IfModule>
+<IfModule !mod_rewrite.c>
+    Require all denied
+</IfModule>
