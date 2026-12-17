@@ -24,4 +24,4 @@ git remote set-url origin https://github.com/MIR-FAHIM/store_based_ecom_backend.
 
 ## Deploy
 
-Pushes to `main` deploy to cPanel through GitHub Actions. See [DEPLOY.md](DEPLOY.md).
+Pushes to `main` deploy to cPanel: a cron job on the server pulls and deploys them. See [DEPLOY.md](DEPLOY.md).

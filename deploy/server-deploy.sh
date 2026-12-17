@@ -37,4 +37,6 @@ if ! "$PHP_BIN" artisan optimize; then
   "$PHP_BIN" artisan optimize:clear
 fi
 
-echo "== Deploy finished"
+# Record what is live, for checking from outside: https://myzooapi.myzoo.asia/public/deployed.txt
+printf '%s %s\n' "$(git rev-parse --short HEAD)" "$(date -u +%FT%TZ)" > public/deployed.txt
+echo "== Deploy finished: $(cat public/deployed.txt)"
