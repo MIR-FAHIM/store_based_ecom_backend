@@ -63,6 +63,8 @@ jobs:
           ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" -o BatchMode=yes "$DEPLOY_USER@$DEPLOY_HOST" \
             "DEPLOY_PATH='$DEPLOY_PATH' REPO_URL='$REPO_URL' SHA='$GITHUB_SHA' PHP_BIN='$PHP_BIN' RUN_MIGRATIONS='$RUN_MIGRATIONS' bash -s" <<'REMOTE'
           set -euo pipefail
+          # Accept a path relative to the cPanel home folder too (e.g. /public_html/... as cPanel shows it).
+          if [ ! -d "$DEPLOY_PATH" ] && [ -d "$HOME/${DEPLOY_PATH#/}" ]; then DEPLOY_PATH="$HOME/${DEPLOY_PATH#/}"; fi
           cd "$DEPLOY_PATH"
           echo "== Server was at: $(git log -1 --format='%h %s')"
           # Pull from the public GitHub URL so the server's own remote config does not matter.

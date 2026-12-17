@@ -30,7 +30,7 @@ If the server copy has local edits, the fast-forward pull fails and nothing is d
    | `DEPLOY_SSH_KEY` | the private key from step 1 (all of it, including the BEGIN/END lines) |
    | `DEPLOY_HOST` | the server hostname for SSH (cPanel shows it as *Server Name* / shared IP) |
    | `DEPLOY_USER` | the cPanel username |
-   | `DEPLOY_PATH` | the project folder on the server (the folder that has `artisan` in it) |
+   | `DEPLOY_PATH` | the project folder on the server, the one with `artisan` in it: `/public_html/backend/myzooapi.myzoo.asia` (relative to the cPanel home folder; a full `/home/<user>/...` path also works) |
 
    Optional repository **variables** (same page, *Variables* tab): `DEPLOY_PORT` if SSH is not on port 22, and `PHP_BIN` if the command-line `php` is not PHP 8.2+. For example, `/opt/cpanel/ea-php82/root/usr/bin/php`.
 3. Re-run the latest *Deploy to cPanel* run, or push any commit.
