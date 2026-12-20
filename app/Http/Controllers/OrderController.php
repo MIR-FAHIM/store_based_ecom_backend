@@ -79,7 +79,14 @@ class OrderController extends Controller
 
                 'note' => ['nullable', 'string'],
                 'platform' => ['nullable', 'string'],
+
+                // Admin POS only: the real courier charge and a manual discount.
+                // Ignored for everyone else, so customers cannot set their own fees.
+                'shipping_cost' => ['nullable', 'numeric', 'min:0', 'max:100000'],
+                'discount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
             ]);
+
+            $isAdmin = $this->isAdminRequest($request);
 
             $cart = Cart::where('user_id', $validated['user_id'])
                 ->where('status', 'active')
@@ -101,7 +108,10 @@ class OrderController extends Controller
             DB::beginTransaction();
 
             $shippingFee = $this->resolveBaseShippingFee($validated);
-            $discount = 0;
+            if ($isAdmin && isset($validated['shipping_cost'])) {
+                $shippingFee = round((float) $validated['shipping_cost'], 2);
+            }
+            $requestedDiscount = $isAdmin ? round((float) ($validated['discount'] ?? 0), 2) : 0.0;
 
             // Group cart items by the resolved shop key so one shop always becomes one order.
             $groupedItems = $cartItems->groupBy(function ($cartItem) {
@@ -118,6 +128,15 @@ class OrderController extends Controller
 
             $shippingShares = $this->splitAmountAcrossOrders($shippingFee, $groupedItems->count());
 
+            // Split the discount across shop orders by size, never taking an order below zero.
+            $grossPerOrder = [];
+            $index = 0;
+            foreach ($groupedItems as $shopItems) {
+                $grossPerOrder[] = round($shopItems->sum(fn ($ci) => (float) ($ci->line_total ?? 0)) + ($shippingShares[$index] ?? 0), 2);
+                $index++;
+            }
+            $discountShares = $this->splitDiscountAcrossOrders($requestedDiscount, $grossPerOrder);
+
             $orders = [];
             $orderIndex = 0;
             $paymentGroupId = 'PAYGRP-' . date('Ymd') . '-' . strtoupper(Str::random(8));
@@ -130,6 +149,7 @@ class OrderController extends Controller
                     $subtotal += (float) ($ci->line_total ?? 0);
                 }
                 $shippingShare = $shippingShares[$orderIndex] ?? 0;
+                $discount = $discountShares[$orderIndex] ?? 0;
                 $total = round(($subtotal + $shippingShare) - $discount, 2);
 
                 // Generate a unique order_number per order
@@ -213,6 +233,7 @@ class OrderController extends Controller
                 'total_orders' => count($orders),
                 'subtotal' => round(collect($orders)->sum('subtotal'), 2),
                 'shipping_fee' => round(collect($orders)->sum('shipping_fee'), 2),
+                'discount' => round(collect($orders)->sum('discount'), 2),
                 'total_payable' => round($totalPayable, 2),
                 'sms' => $smsResult,
                 'orders' => $orders,
@@ -351,6 +372,52 @@ class OrderController extends Controller
         }
 
         return ($locationFlag === 1) ? 120.0 : 60.0;
+    }
+
+    private function isAdminRequest(Request $request): bool
+    {
+        $user = $request->attributes->get('api_user');
+
+        return in_array('admin', [
+            strtolower((string) ($user?->user_type ?? '')),
+            strtolower((string) ($user?->role ?? '')),
+        ], true);
+    }
+
+    /**
+     * Splits a discount across orders in proportion to each order's gross amount.
+     * The discount is capped at the combined gross, so no order total goes below zero.
+     */
+    private function splitDiscountAcrossOrders(float $discount, array $grossPerOrder): array
+    {
+        $count = count($grossPerOrder);
+        $shares = array_fill(0, $count, 0.0);
+        $grossCents = array_map(fn ($gross) => max(0, (int) round($gross * 100)), $grossPerOrder);
+        $totalGrossCents = array_sum($grossCents);
+        $discountCents = min((int) round($discount * 100), $totalGrossCents);
+
+        if ($count === 0 || $discountCents <= 0) {
+            return $shares;
+        }
+
+        $given = 0;
+        $lastWithGross = null;
+        foreach ($grossCents as $index => $gross) {
+            if ($gross > 0) {
+                $lastWithGross = $index;
+            }
+        }
+
+        foreach ($grossCents as $index => $gross) {
+            $share = $index === $lastWithGross
+                ? $discountCents - $given
+                : intdiv($discountCents * $gross, $totalGrossCents);
+            $share = min($share, $gross);
+            $shares[$index] = round($share / 100, 2);
+            $given += $share;
+        }
+
+        return $shares;
     }
 
     private function resolveCartItemShopId(CartItem $cartItem): ?int
