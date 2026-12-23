@@ -2,12 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Product;
+use App\Models\CatalogProduct;
+use App\Models\Category;
 use App\Models\Shops;
-use App\Models\StoreCategory;
 use App\Models\StoreProduct;
+use App\Service\ReadyCatalogService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Schema;
 
 class SellerStoreProductController extends Controller
 {
@@ -71,35 +71,6 @@ class SellerStoreProductController extends Controller
         return round(max(0, $price - $discount), 2);
     }
 
-    private function activeCategoryIds(int $storeId)
-    {
-        return StoreCategory::where('store_id', $storeId)
-            ->where('is_active', true)
-            ->pluck('category_id');
-    }
-
-    private function isProductCategoryActiveForStore(int $storeId, Product $product): bool
-    {
-        $activeCategoryIds = $this->activeCategoryIds($storeId);
-
-        if ($activeCategoryIds->isEmpty()) {
-            return true;
-        }
-
-        return $activeCategoryIds->contains((int) $product->category_id);
-    }
-
-    private function productCatalogQuery()
-    {
-        $query = Product::query()->with($this->productDetailsRelations())->where('approved', 1);
-
-        if (Schema::hasColumn('products', 'published')) {
-            $query->where('published', 1);
-        }
-
-        return $query;
-    }
-
     private function productDetailsRelations(): array
     {
         return [
@@ -156,7 +127,8 @@ class SellerStoreProductController extends Controller
         ];
     }
 
-    public function catalog(Request $request, int $storeId)
+    /** Ready catalog items this shop can copy into its own product list. */
+    public function catalog(Request $request, int $storeId, ReadyCatalogService $catalog)
     {
         try {
             $store = $this->resolveOwnedStore($request, $storeId);
@@ -165,7 +137,7 @@ class SellerStoreProductController extends Controller
                 return $this->failed('Store not found or access denied', null, 404);
             }
 
-            $query = $this->productCatalogQuery();
+            $query = CatalogProduct::with(['images.upload', 'category:id,name', 'brand:id,name'])->where('status', 'active');
 
             if ($request->filled('category_id')) {
                 $query->where('category_id', (int) $request->category_id);
@@ -176,44 +148,76 @@ class SellerStoreProductController extends Controller
             }
 
             if ($request->filled('search')) {
-                $tokens = preg_split('/\s+/', trim((string) $request->search));
-
-                $query->where(function ($q) use ($tokens) {
-                    foreach ($tokens as $token) {
-                        $like = '%' . $token . '%';
-                        $q->where(function ($qq) use ($like) {
-                            $qq->where('name', 'like', $like)
-                                ->orWhere('slug', 'like', $like)
-                                ->orWhere('tags', 'like', $like)
-                                ->orWhereHas('brand', fn ($brandQuery) => $brandQuery->where('name', 'like', $like))
-                                ->orWhereHas('category', fn ($categoryQuery) => $categoryQuery->where('name', 'like', $like));
-                        });
-                    }
-                });
+                foreach (preg_split('/\s+/', trim((string) $request->search)) as $token) {
+                    $like = '%' . $token . '%';
+                    $query->where(function ($q) use ($like) {
+                        $q->where('name', 'like', $like)
+                            ->orWhere('tags', 'like', $like)
+                            ->orWhereHas('brand', fn ($brandQuery) => $brandQuery->where('name', 'like', $like))
+                            ->orWhereHas('category', fn ($categoryQuery) => $categoryQuery->where('name', 'like', $like));
+                    });
+                }
             }
 
-            $perPage = (int) $request->get('per_page', 24);
-            $products = $query->latest()->paginate($perPage);
-            $storeProductByProductId = StoreProduct::where('store_id', $store->id)
-                ->whereIn('product_id', $products->getCollection()->pluck('id'))
-                ->get()
-                ->keyBy('product_id');
+            $items = $query->orderByDesc('pick_count')->orderByDesc('id')
+                ->paginate(min(100, max(1, (int) $request->get('per_page', 24))));
+            $owned = $catalog->ownedCatalogIds((int) $store->id, $items->getCollection()->pluck('id'));
 
-            $products->setCollection($products->getCollection()->map(function ($product) use ($storeProductByProductId) {
-                $storeProduct = $storeProductByProductId->get($product->id);
-                $product->already_added_to_store = (bool) $storeProduct;
-                $product->store_product = $storeProduct;
+            $items->setCollection($items->getCollection()->map(fn ($item) => [
+                'id' => (int) $item->id,
+                'catalog_product_id' => (int) $item->id,
+                'name' => $item->name,
+                'description' => $item->description,
+                'unit' => $item->unit,
+                'suggested_price' => (float) $item->suggested_price,
+                'image_url' => $item->images->first()?->upload?->url,
+                'images' => $item->images->map(fn ($image) => $image->upload?->url)->filter()->values(),
+                'category' => $item->category,
+                'brand' => $item->brand,
+                'already_added_to_store' => $owned->contains((int) $item->id),
+            ]));
 
-                return $product;
-            }));
-
-            return $this->success('Product catalog fetched successfully', $products);
+            return $this->success('Product catalog fetched successfully', $items);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
     }
 
-    public function addFromCatalog(Request $request, int $storeId)
+    /** Categories that have catalog items, and how many more products this shop may add. */
+    public function catalogInfo(Request $request, int $storeId, ReadyCatalogService $catalog)
+    {
+        try {
+            $store = $this->resolveOwnedStore($request, $storeId);
+
+            if (!$store) {
+                return $this->failed('Store not found or access denied', null, 404);
+            }
+
+            $counts = CatalogProduct::where('status', 'active')
+                ->selectRaw('category_id, COUNT(*) as total')
+                ->groupBy('category_id')
+                ->pluck('total', 'category_id');
+
+            $categories = Category::whereIn('id', $counts->keys())->orderBy('name')->get(['id', 'name'])
+                ->map(fn ($category) => [
+                    'id' => (int) $category->id,
+                    'name' => $category->name,
+                    'total' => (int) $counts[$category->id],
+                ]);
+
+            return $this->success('Catalog info fetched successfully', [
+                'categories' => $categories,
+                'total' => (int) $counts->sum(),
+                // null means the shop has no limit.
+                'remaining_product_limit' => $catalog->remainingLimit($store),
+            ]);
+        } catch (\Throwable $e) {
+            return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
+        }
+    }
+
+    /** Body: items: [{catalog_product_id, price, stock}] */
+    public function addFromCatalog(Request $request, int $storeId, ReadyCatalogService $catalog)
     {
         try {
             $store = $this->resolveOwnedStore($request, $storeId);
@@ -223,43 +227,24 @@ class SellerStoreProductController extends Controller
             }
 
             $validated = $request->validate([
-                'product_id' => ['required', 'integer', 'exists:products,id'],
+                'items' => ['required', 'array', 'min:1', 'max:100'],
+                'items.*.catalog_product_id' => ['required', 'integer', 'distinct'],
+                'items.*.price' => ['required', 'numeric', 'gt:0', 'max:99999999'],
+                'items.*.stock' => ['nullable', 'integer', 'min:0', 'max:1000000'],
+            ], [
+                'items.required' => 'Select at least one product and confirm its price.',
+                'items.*.price.*' => 'Enter a price above 0 for every product.',
             ]);
 
-            $product = $this->productCatalogQuery()->find($validated['product_id']);
+            $result = $catalog->pick($store, $validated['items'], $request->attributes->get('api_user'));
 
-            if (!$product) {
-                return $this->failed('Product not found', null, 404);
-            }
-
-            if (!$this->isProductCategoryActiveForStore($store->id, $product)) {
-                return $this->failed('This category is not active for your store.', null, 422);
-            }
-
-            $storeProduct = StoreProduct::where('store_id', $store->id)
-                ->where('product_id', $product->id)
-                ->first();
-
-            if ($storeProduct) {
-                $storeProduct->is_active = true;
-                $storeProduct->save();
-            } else {
-                $storeProduct = StoreProduct::create([
-                    'store_id' => $store->id,
-                    'product_id' => $product->id,
-                    'price' => $product->unit_price,
-                    'discount' => $product->discount,
-                    'discount_type' => $product->discount_type,
-                    'stock' => $product->current_stock,
-                    'is_active' => true,
-                    'is_featured' => (bool) $product->featured,
-                    'todays_deal' => (bool) $product->todays_deal,
-                ]);
-            }
-
-            return $this->success('Product added to store successfully', $this->formatStoreProduct($storeProduct->load('product.primaryImage', 'product.category', 'product.brand')), 201);
+            return $this->success(
+                count($result['added']) . ' product(s) added to your store',
+                $result + ['remaining_product_limit' => $catalog->remainingLimit($store)],
+                $result['added'] ? 201 : 200
+            );
         } catch (\Illuminate\Validation\ValidationException $e) {
-            return $this->failed('Validation failed', $e->errors(), 422);
+            return $this->failed(collect($e->errors())->flatten()->first() ?? 'Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }

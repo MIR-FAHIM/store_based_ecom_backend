@@ -225,6 +225,20 @@ class ProductController extends Controller
         return in_array('admin', [$role, $userType], true);
     }
 
+    /** Admins manage every product. Sellers manage their own and their shop's. */
+    private function canManageProduct(Request $request, Product $product): bool
+    {
+        $user = $request->attributes->get('api_user');
+
+        if (!$user) {
+            return false;
+        }
+
+        return $this->isAdminUser($user)
+            || (int) $product->user_id === (int) $user->id
+            || Shops::whereKey($product->shop_id)->where('user_id', $user->id)->exists();
+    }
+
     private function validatedBoolean(array $data, string $key, bool $default): bool
     {
         if (!array_key_exists($key, $data)) {
@@ -952,6 +966,11 @@ class ProductController extends Controller
             if (!$product) {
                 DB::rollBack();
                 return $this->failed('Product not found', null, 404);
+            }
+
+            if (!$this->canManageProduct($request, $product)) {
+                DB::rollBack();
+                return $this->failed('You can only change products of your own shop', null, 403);
             }
 
             $validated = $request->validate([
@@ -1897,6 +1916,10 @@ class ProductController extends Controller
             if (!$product) {
                 return $this->failed('Product not found', null, 404);
             }
+            if (!$this->canManageProduct($request, $product)) {
+                return $this->failed('You can only change products of your own shop', null, 403);
+            }
+
             // Normalize photos input: accept comma string or single id and convert to array
 
             $validated = $request->validate([
@@ -2063,13 +2086,17 @@ class ProductController extends Controller
     /**
      * DELETE /products/delete/{id}
      */
-    public function deleteProduct($id)
+    public function deleteProduct(Request $request, $id)
     {
         try {
             $product = Product::find($id);
 
             if (!$product) {
                 return $this->failed('Product not found', null, 404);
+            }
+
+            if (!$this->canManageProduct($request, $product)) {
+                return $this->failed('You can only change products of your own shop', null, 403);
             }
 
             // Optional: delete images too (if you want cascade behavior at app layer)
@@ -2093,6 +2120,10 @@ class ProductController extends Controller
             $product = Product::find($id);
             if (!$product) {
                 return $this->failed('Product not found', null, 404);
+            }
+
+            if (!$this->canManageProduct($request, $product)) {
+                return $this->failed('You can only change products of your own shop', null, 403);
             }
 
             $validated = $request->validate([
@@ -2128,9 +2159,15 @@ class ProductController extends Controller
     /**
      * DELETE /products/images/delete/{imageId}
      */
-    public function deleteProductImage($imageId)
+    public function deleteProductImage(Request $request, $imageId)
     {
         try {
+            $owner = Product::find(ProductImage::whereKey($imageId)->value('product_id'));
+
+            if ($owner && !$this->canManageProduct($request, $owner)) {
+                return $this->failed('You can only change products of your own shop', null, 403);
+            }
+
             $deleted = DB::transaction(function () use ($imageId) {
                 $img = ProductImage::whereKey($imageId)->lockForUpdate()->first();
 

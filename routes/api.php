@@ -39,6 +39,7 @@ use App\Http\Controllers\SellerStoreProductController;
 use App\Http\Controllers\SellerMediaMarketplaceController;
 use App\Http\Controllers\StoreQrKitController;
 use App\Http\Controllers\AdminMediaMarketplaceController;
+use App\Http\Controllers\AdminCatalogController;
 use App\Http\Controllers\CustomerPreferenceStoreController;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\NotificationController;
@@ -229,6 +230,7 @@ Route::prefix('seller/stores/{storeId}/categories')->group(function () {
 
 Route::prefix('seller/stores/{storeId}')->group(function () {
     Route::get('/product-catalog', [SellerStoreProductController::class, 'catalog']);
+    Route::get('/product-catalog/info', [SellerStoreProductController::class, 'catalogInfo']);
     Route::post('/products/add-from-catalog', [SellerStoreProductController::class, 'addFromCatalog']);
     Route::get('/products', [SellerStoreProductController::class, 'index']);
     Route::get('/products/details/{storeProductId}', [SellerStoreProductController::class, 'showStoreProductDetails']);
@@ -299,6 +301,13 @@ Route::prefix('seller/stores/{storeId}/media-orders')->group(function () {
     Route::post('/{orderId}/pay', [SellerMediaMarketplaceController::class, 'pay']);
     Route::post('/{orderId}/revisions', [SellerMediaMarketplaceController::class, 'requestRevision']);
     Route::post('/{orderId}/approve', [SellerMediaMarketplaceController::class, 'approve']);
+});
+
+Route::prefix('admin/catalog')->group(function () {
+    Route::get('/', [AdminCatalogController::class, 'index']);
+    Route::get('/source-ids', [AdminCatalogController::class, 'sourceIds']);
+    Route::post('/from-products', [AdminCatalogController::class, 'addFromProducts']);
+    Route::put('/{id}', [AdminCatalogController::class, 'update'])->whereNumber('id');
 });
 
 Route::prefix('admin/media-marketplace')->group(function () {

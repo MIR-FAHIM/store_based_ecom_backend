@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use App\Models\CatalogProductImage;
 use App\Models\Upload;
 use App\Models\User;
 use Illuminate\Support\Str;
@@ -125,6 +127,11 @@ class UploadController extends Controller
     public function deleteUpload(Request $request, $id)
     {
         $upload = $this->visibleUploadQuery($request)->findOrFail($id);
+
+        // Shops that picked a catalog item all show the catalog's own image file.
+        if (Schema::hasTable('catalog_product_images') && CatalogProductImage::where('upload_id', $upload->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This image is used by the ready catalog and cannot be deleted'], 422);
+        }
 
         if ($upload->file_name && Storage::disk('public')->exists($upload->file_name)) {
             Storage::disk('public')->delete($upload->file_name);
