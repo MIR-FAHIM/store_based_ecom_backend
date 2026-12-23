@@ -47,6 +47,8 @@ use App\Http\Controllers\StoreQrController;
 use App\Http\Controllers\SellerCartController;
 use App\Http\Controllers\CustomerBakiController;
 use App\Http\Controllers\StoreCashLogController;
+use App\Http\Controllers\McpController;
+use App\Http\Controllers\McpOAuthController;
 
 // Authentication endpoints hlw
 Route::post('/auth/login', [AuthController::class, 'login'])->withoutMiddleware('token');
@@ -558,4 +560,13 @@ Route::prefix('payments')->group(function () {
     Route::post('/aamarpay/store-order/verify', [OnlinePaymentController::class, 'verifyStoreOrder'])->withoutMiddleware([ApiTokenAuth::class, 'token']);
     Route::post('/aamarpay/store-order/fail', [OnlinePaymentController::class, 'failStoreOrder'])->withoutMiddleware([ApiTokenAuth::class, 'token']);
     Route::post('/aamarpay/store-order/cancel', [OnlinePaymentController::class, 'cancelStoreOrder'])->withoutMiddleware([ApiTokenAuth::class, 'token']);
+});
+
+// Claude connector for merchants. It has its own sign-in and read-only tokens.
+Route::prefix('mcp')->withoutMiddleware('token')->group(function () {
+    Route::match(['get', 'post', 'delete'], '/', [McpController::class, 'handle']);
+    Route::get('/authorize', [McpOAuthController::class, 'showAuthorize']);
+    Route::post('/authorize', [McpOAuthController::class, 'authorizeMerchant']);
+    Route::post('/token', [McpOAuthController::class, 'token']);
+    Route::post('/register', [McpOAuthController::class, 'register']);
 });

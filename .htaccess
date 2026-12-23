@@ -12,6 +12,7 @@ Options -Indexes
     RewriteEngine On
     RewriteRule ^robots\.txt$ public/robots.txt [L]
     RewriteRule ^public(/.*)?$ - [L]
+    RewriteRule ^\.well-known/(oauth-protected-resource|oauth-authorization-server|openid-configuration)(/.*)?$ public/index.php [L]
     RewriteRule ^\.well-known/ - [L]
     RewriteRule ^ - [F]
 </IfModule>
